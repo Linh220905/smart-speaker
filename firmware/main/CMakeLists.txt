@@ -1,0 +1,25 @@
+idf_component_register(
+    SRCS
+        "main.c"
+        "tft_ui.c"
+        "audio_player.c"
+        "wifi_portal.c"
+        "ws_client.c"
+    INCLUDE_DIRS "."
+    REQUIRES
+        driver
+        esp_lcd
+        esp_wifi
+        esp_event
+        esp_netif
+        esp_http_server
+        nvs_flash
+        esp_timer
+        json
+        esp_websocket_client
+        esp_audio_codec
+        button
+    EMBED_FILES
+        "assets/startup_wait.opus_stream"
+        "assets/wifi_ap_mode.opus_stream"
+)

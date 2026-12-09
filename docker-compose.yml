@@ -1,0 +1,15 @@
+services:
+  smartspeaker:
+    build: .
+    container_name: smartspeaker-api
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - ENVIRONMENT=production
+      - DATABASE_PATH=/app/data/smartspeaker.db
+    ports:
+      - "127.0.0.1:8005:8000"
+    volumes:
+      - ./data:/app/data
+      - ./app/audio/chunks:/app/app/audio/chunks:ro
