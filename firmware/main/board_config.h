@@ -5,6 +5,7 @@
 // ── Server WebSocket URL (SmartSpeaker backend) ─────────────────────────
 #define SMARTSPEAKER_WS_URL      "wss://spk.tanlinh.dev/"
 #define SMARTSPEAKER_AP_PREFIX   "SmartSpeaker"
+#define TEST_QR_CONTENT          "00020101021138540010A00000072701240006970422011007052202770208QRIBFTTA53037045802VN63048697"
 
 // ── MAX98357A I2S Amplifier (24kHz mono 16-bit) ─────────────────────────
 #define AUDIO_SAMPLE_RATE        24000
@@ -18,7 +19,7 @@
 #define TFT_SCK_GPIO             GPIO_NUM_2
 #define TFT_MOSI_GPIO            GPIO_NUM_3
 #define TFT_CS_GPIO              GPIO_NUM_7
-#define TFT_DC_GPIO              GPIO_NUM_8
+#define TFT_DC_GPIO              GPIO_NUM_21
 #define TFT_RST_GPIO             GPIO_NUM_10
 #define TFT_BLK_GPIO             GPIO_NUM_1
 

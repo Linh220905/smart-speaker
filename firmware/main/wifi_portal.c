@@ -42,8 +42,16 @@ static void start_ap_mode(void);
 
 static bool load_wifi_creds(char *ssid, size_t s_len, char *pass, size_t p_len) {
     nvs_handle_t h;
-    if (nvs_open("wifi_cfg", NVS_READONLY, &h) != ESP_OK) return false;
-    bool ok = (nvs_get_str(h, "ssid", ssid, &s_len) == ESP_OK && strlen(ssid) > 0);
+    esp_err_t err = nvs_open("wifi_cfg", NVS_READONLY, &h);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "nvs_open wifi_cfg failed: %s", esp_err_to_name(err));
+        return false;
+    }
+    err = nvs_get_str(h, "ssid", ssid, &s_len);
+    bool ok = (err == ESP_OK && strlen(ssid) > 0);
+    if (!ok) {
+        ESP_LOGW(TAG, "nvs_get_str ssid failed: %s", esp_err_to_name(err));
+    }
     if (nvs_get_str(h, "pass", pass, &p_len) != ESP_OK) pass[0] = '\0';
     nvs_close(h);
     return ok;
@@ -231,6 +239,7 @@ static void start_ap_mode(void) {
     if (!s_httpd) {
         httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
         cfg.max_uri_handlers = 8;
+        cfg.lru_purge_enable = true;
         if (httpd_start(&s_httpd, &cfg) == ESP_OK) {
             httpd_uri_t idx = { .uri = "/", .method = HTTP_GET, .handler = http_index_handler };
             httpd_uri_t sav = { .uri = "/save", .method = HTTP_POST, .handler = http_save_handler };
@@ -248,6 +257,7 @@ static void start_ap_mode(void) {
 
     char status[40];
     snprintf(status, sizeof(status), "AP: %s", ap_ssid);
+    tft_ui_set_qr(NULL);
     tft_ui_set_status(status, "Setup: 192.168.4.1", audio_player_get_volume(), audio_player_is_muted());
     tft_ui_log("AP Mode: %s", ap_ssid);
     tft_ui_log("Open http://192.168.4.1");

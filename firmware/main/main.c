@@ -4,7 +4,9 @@
 #include "wifi_portal.h"
 #include "ws_client.h"
 
+#include <driver/gpio.h>
 #include <esp_log.h>
+#include <esp_rom_sys.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <iot_button.h>
@@ -65,7 +67,25 @@ static void init_buttons(void) {
     }
 }
 
+static void smartled_off(void) {
+    gpio_config_t cfg = {
+        .pin_bit_mask = (1ULL << GPIO_NUM_8),
+        .mode = GPIO_MODE_OUTPUT,
+    };
+    gpio_config(&cfg);
+    gpio_set_level(GPIO_NUM_8, 0);
+    esp_rom_delay_us(80);
+    for (int i = 0; i < 24; i++) {
+        gpio_set_level(GPIO_NUM_8, 1);
+        gpio_set_level(GPIO_NUM_8, 0);
+        esp_rom_delay_us(1);
+    }
+    gpio_set_level(GPIO_NUM_8, 0);
+    esp_rom_delay_us(80);
+}
+
 void app_main(void) {
+    smartled_off();
     esp_err_t ret = nvs_flash_init();
     if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         ESP_ERROR_CHECK(nvs_flash_erase());
@@ -77,6 +97,7 @@ void app_main(void) {
     init_buttons();
 
     tft_ui_set_status("WiFi: Waiting...", "WS: Offline", audio_player_get_volume(), false);
+    tft_ui_set_qr(TEST_QR_CONTENT);
     tft_ui_log("SmartSpeaker C3 Booting...");
     audio_player_play_tone(TONE_STARTUP);
     audio_player_play_embedded_opus(startup_wait_opus_stream_start, startup_wait_opus_stream_end);

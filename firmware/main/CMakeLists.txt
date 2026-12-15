@@ -19,6 +19,7 @@ idf_component_register(
         esp_websocket_client
         esp_audio_codec
         button
+        qrcode
     EMBED_FILES
         "assets/startup_wait.opus_stream"
         "assets/wifi_ap_mode.opus_stream"

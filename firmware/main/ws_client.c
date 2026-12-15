@@ -167,6 +167,6 @@ static void ws_task(void *arg) {
 
 void ws_client_start(void) {
     s_opus_queue = xQueueCreate(OPUS_QUEUE_LEN, sizeof(opus_pkt_t));
-    xTaskCreate(audio_playback_task, "audio_play", 4096, NULL, 6, NULL);
+    xTaskCreate(audio_playback_task, "audio_play", 20480, NULL, 6, NULL);
     xTaskCreate(ws_task, "ws_task", 6144, NULL, 5, NULL);
 }

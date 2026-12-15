@@ -3,12 +3,14 @@
 
 #include <driver/gpio.h>
 #include <driver/spi_master.h>
+#include <esp_attr.h>
 #include <esp_lcd_panel_io.h>
 #include <esp_lcd_panel_ops.h>
 #include <esp_lcd_panel_vendor.h>
 #include <esp_log.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
+#include <qrcode.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -30,19 +32,40 @@ static inline uint16_t rgb565(uint8_t r, uint8_t g, uint8_t b) {
 #define COL_WHITE   0xFFFF
 #define COL_GRAY    rgb565(148, 163, 184)
 
-#define MAX_LOG_LINES 11
-#define MAX_LINE_LEN  38
+#define PAD_X         12
+#define MAX_LOG_LINES 10
+#define MAX_LINE_LEN  36  // PAD_X (12) + 36*6 (216) + PAD_X (12) = 240px
 
 static esp_lcd_panel_handle_t s_panel = NULL;
 static SemaphoreHandle_t s_ui_lock = NULL;
-static uint16_t s_line_buf[TFT_WIDTH * 16];
+static SemaphoreHandle_t s_dma_done = NULL;
+DMA_ATTR static uint16_t s_line_buf[TFT_WIDTH * 16];
+
+static bool IRAM_ATTR lcd_trans_done_cb(esp_lcd_panel_io_handle_t panel_io,
+                                        esp_lcd_panel_io_event_data_t *edata,
+                                        void *user_ctx) {
+    BaseType_t woken = pdFALSE;
+    if (s_dma_done) {
+        xSemaphoreGiveFromISR(s_dma_done, &woken);
+    }
+    return woken == pdTRUE;
+}
+
+static inline void lcd_draw_bitmap_sync(int x1, int y1, int x2, int y2, const void *data) {
+    if (!s_panel) return;
+    if (esp_lcd_panel_draw_bitmap(s_panel, x1, y1, x2, y2, data) == ESP_OK && s_dma_done) {
+        xSemaphoreTake(s_dma_done, portMAX_DELAY);
+    }
+}
 
 static char s_wifi[40] = "WiFi: Waiting...";
-static char s_ws[32] = "WS: Offline";
+static char s_ws[40] = "WS: Offline";
 static int  s_vol = 80;
 static bool s_muted = false;
 static char s_logs[MAX_LOG_LINES][MAX_LINE_LEN + 1];
 static int  s_log_count = 0;
+static char s_qr_text[256] = {0};
+static bool s_qr_drawn = false;
 
 // Compact 5x7 ASCII font (0x20..0x7E)
 static const uint8_t FONT5X7[][5] = {
@@ -78,14 +101,15 @@ static void fill_rect(int x, int y, int w, int h, uint16_t color) {
     for (int i = 0; i < w * chunk_h; i++) s_line_buf[i] = color;
     for (int yy = 0; yy < h; yy += chunk_h) {
         int rows = (h - yy < chunk_h) ? (h - yy) : chunk_h;
-        esp_lcd_panel_draw_bitmap(s_panel, x, y + yy, x + w, y + yy + rows, s_line_buf);
+        lcd_draw_bitmap_sync(x, y + yy, x + w, y + yy + rows, s_line_buf);
     }
 }
 
 static void draw_text_line(int x, int y, const char *txt, uint16_t fg, uint16_t bg, int scale) {
-    if (!s_panel) return;
+    if (!s_panel || x < 0 || x >= TFT_WIDTH) return;
     int char_h = 8 * scale;
-    int max_w = TFT_WIDTH - x;
+    int max_w = TFT_WIDTH - x - PAD_X;
+    if (max_w <= 0) max_w = TFT_WIDTH - x;
     if (max_w <= 0 || char_h > 16) return;
 
     for (int i = 0; i < max_w * char_h; i++) s_line_buf[i] = bg;
@@ -111,36 +135,99 @@ static void draw_text_line(int x, int y, const char *txt, uint16_t fg, uint16_t 
         }
         cx += 6 * scale;
     }
-    esp_lcd_panel_draw_bitmap(s_panel, x, y, x + max_w, y + char_h, s_line_buf);
+    lcd_draw_bitmap_sync(x, y, x + max_w, y + char_h, s_line_buf);
+}
+
+static void qr_draw_cb(esp_qrcode_handle_t qrcode) {
+    int qr_size = esp_qrcode_get_size(qrcode);
+    int total_mod = qr_size + 4; // 2-module quiet zone on each side
+    int max_dim = (TFT_WIDTH < TFT_HEIGHT) ? TFT_WIDTH : TFT_HEIGHT;
+    int scale = max_dim / total_mod;
+    if (scale < 2) scale = 2;
+    if (scale > 16) scale = 16;
+
+    int total_px = total_mod * scale;
+    if (total_px > TFT_WIDTH) return;
+    int x0 = (TFT_WIDTH - total_px) / 2;
+    int y0 = (TFT_HEIGHT - total_px) / 2;
+
+    for (int qy = -2; qy < qr_size + 2; qy++) {
+        for (int sy = 0; sy < scale; sy++) {
+            uint16_t *row_ptr = &s_line_buf[sy * total_px];
+            for (int qx = -2; qx < qr_size + 2; qx++) {
+                bool dark = (qx >= 0 && qy >= 0 && qx < qr_size && qy < qr_size)
+                            ? esp_qrcode_get_module(qrcode, qx, qy)
+                            : false;
+                uint16_t col = dark ? COL_BG : COL_WHITE;
+                for (int sx = 0; sx < scale; sx++) {
+                    row_ptr[(qx + 2) * scale + sx] = col;
+                }
+            }
+        }
+        lcd_draw_bitmap_sync(x0, y0 + (qy + 2) * scale,
+                             x0 + total_px, y0 + (qy + 3) * scale,
+                             s_line_buf);
+    }
 }
 
 static void redraw_locked(void) {
     if (!s_panel) return;
-    // Header block (y = 0..70)
-    fill_rect(0, 0, TFT_WIDTH, 70, COL_HDR_BG);
-    draw_text_line(6, 6, "SMARTSPEAKER C3", COL_CYAN, COL_HDR_BG, 2);
-    draw_text_line(6, 26, s_wifi, COL_WHITE, COL_HDR_BG, 1);
-    draw_text_line(6, 38, s_ws, strstr(s_ws, "OK") ? COL_GREEN : COL_YELLOW, COL_HDR_BG, 1);
 
-    char vol_line[40];
-    snprintf(vol_line, sizeof(vol_line), "VOL: %d%% [%s]", s_vol, s_muted ? "MUTED" : "ON");
-    draw_text_line(6, 52, vol_line, s_muted ? COL_RED : COL_GREEN, COL_HDR_BG, 1);
+    if (s_qr_text[0] != '\0') {
+        if (s_qr_drawn) return;
+        fill_rect(0, 0, TFT_WIDTH, TFT_HEIGHT, COL_WHITE);
+        esp_qrcode_config_t qr_cfg = ESP_QRCODE_CONFIG_DEFAULT();
+        qr_cfg.display_func = qr_draw_cb;
+        qr_cfg.max_qrcode_version = 10;
+        qr_cfg.qrcode_ecc_level = ESP_QRCODE_ECC_LOW;
+        esp_qrcode_generate(&qr_cfg, s_qr_text);
+        s_qr_drawn = true;
+        return;
+    }
 
-    // Log area (y = 74..240)
-    fill_rect(0, 70, TFT_WIDTH, 2, COL_CYAN);
-    fill_rect(0, 72, TFT_WIDTH, TFT_HEIGHT - 72, COL_BG);
+    // Header block (y = 0..76)
+    fill_rect(0, 0, TFT_WIDTH, 76, COL_HDR_BG);
+
+    const char *title = "SMARTSPEAKER C3";
+    int title_w = (int)strlen(title) * 6 * 2;
+    int title_x = (TFT_WIDTH - title_w) / 2;
+    if (title_x < PAD_X) title_x = PAD_X;
+    draw_text_line(title_x, 8, title, COL_CYAN, COL_HDR_BG, 2);
+
+    draw_text_line(PAD_X, 29, s_wifi, COL_WHITE, COL_HDR_BG, 1);
+    draw_text_line(PAD_X, 43, s_ws, strstr(s_ws, "OK") ? COL_GREEN : COL_YELLOW, COL_HDR_BG, 1);
+
+    char vol_line[24];
+    snprintf(vol_line, sizeof(vol_line), "VOL:%3d%% [%s]", s_vol, s_muted ? "MUTE" : "ON");
+    draw_text_line(PAD_X, 57, vol_line, s_muted ? COL_RED : COL_GREEN, COL_HDR_BG, 1);
+
+    // Visual volume bar on the right (x = 120..228, y = 58..64)
+    const int bar_x = 120;
+    const int bar_w = TFT_WIDTH - PAD_X - bar_x;
+    const int bar_y = 58;
+    const int bar_h = 6;
+    fill_rect(bar_x, bar_y, bar_w, bar_h, rgb565(30, 41, 59));
+    int fill_w = s_muted ? 0 : (bar_w * s_vol) / 100;
+    if (fill_w > 0) {
+        fill_rect(bar_x, bar_y, fill_w, bar_h, COL_GREEN);
+    }
+
+    // Divider & Body area (y = 76..240)
+    fill_rect(0, 76, TFT_WIDTH, 2, COL_CYAN);
+    fill_rect(0, 78, TFT_WIDTH, TFT_HEIGHT - 78, COL_BG);
 
     for (int i = 0; i < s_log_count; i++) {
         uint16_t color = COL_GRAY;
         if (strstr(s_logs[i], "TTS:") || strstr(s_logs[i], "Nhan")) color = COL_GREEN;
         else if (strstr(s_logs[i], "ERR") || strstr(s_logs[i], "Fail")) color = COL_RED;
         else if (strstr(s_logs[i], "AP") || strstr(s_logs[i], "WiFi OK")) color = COL_YELLOW;
-        draw_text_line(6, 78 + i * 14, s_logs[i], color, COL_BG, 1);
+        draw_text_line(PAD_X, 86 + i * 15, s_logs[i], color, COL_BG, 1);
     }
 }
 
 void tft_ui_init(void) {
     s_ui_lock = xSemaphoreCreateMutex();
+    s_dma_done = xSemaphoreCreateBinary();
 
     if (TFT_BLK_GPIO != GPIO_NUM_NC) {
         gpio_config_t bk_cfg = {
@@ -165,11 +252,13 @@ void tft_ui_init(void) {
     esp_lcd_panel_io_spi_config_t io_config = {
         .dc_gpio_num = TFT_DC_GPIO,
         .cs_gpio_num = TFT_CS_GPIO,
-        .pclk_hz = 20 * 1000 * 1000,
+        .pclk_hz = 16 * 1000 * 1000,
         .lcd_cmd_bits = 8,
         .lcd_param_bits = 8,
         .spi_mode = 0,
         .trans_queue_depth = 10,
+        .on_color_trans_done = lcd_trans_done_cb,
+        .user_ctx = NULL,
     };
     ESP_ERROR_CHECK(esp_lcd_new_panel_io_spi((esp_lcd_spi_bus_handle_t)TFT_SPI_HOST, &io_config, &io_handle));
 
@@ -207,6 +296,19 @@ void tft_ui_set_status(const char *wifi_text, const char *ws_text, int volume_pc
     if (ws_text) snprintf(s_ws, sizeof(s_ws), "%s", ws_text);
     if (volume_pct >= 0) s_vol = volume_pct;
     s_muted = muted;
+    redraw_locked();
+    xSemaphoreGive(s_ui_lock);
+}
+
+void tft_ui_set_qr(const char *text) {
+    if (!s_ui_lock) return;
+    xSemaphoreTake(s_ui_lock, portMAX_DELAY);
+    if (text && text[0] != '\0') {
+        snprintf(s_qr_text, sizeof(s_qr_text), "%s", text);
+    } else {
+        s_qr_text[0] = '\0';
+    }
+    s_qr_drawn = false;
     redraw_locked();
     xSemaphoreGive(s_ui_lock);
 }
@@ -278,6 +380,17 @@ static void utf8_vi_to_ascii(const char *src, char *dst, size_t max_len) {
     dst[i] = '\0';
 }
 
+static void push_log_line_locked(const char *line, size_t len) {
+    if (s_log_count >= MAX_LOG_LINES) {
+        memmove(s_logs[0], s_logs[1], (MAX_LOG_LINES - 1) * (MAX_LINE_LEN + 1));
+        s_log_count = MAX_LOG_LINES - 1;
+    }
+    if (len > MAX_LINE_LEN) len = MAX_LINE_LEN;
+    memcpy(s_logs[s_log_count], line, len);
+    s_logs[s_log_count][len] = '\0';
+    s_log_count++;
+}
+
 void tft_ui_log(const char *fmt, ...) {
     char raw[128];
     char ascii[128];
@@ -291,13 +404,27 @@ void tft_ui_log(const char *fmt, ...) {
 
     utf8_vi_to_ascii(raw, ascii, sizeof(ascii));
     xSemaphoreTake(s_ui_lock, portMAX_DELAY);
-    if (s_log_count >= MAX_LOG_LINES) {
-        memmove(s_logs[0], s_logs[1], (MAX_LOG_LINES - 1) * (MAX_LINE_LEN + 1));
-        s_log_count = MAX_LOG_LINES - 1;
+
+    const char *p = ascii;
+    if (*p == '\0') {
+        push_log_line_locked("", 0);
     }
-    memcpy(s_logs[s_log_count], ascii, MAX_LINE_LEN);
-    s_logs[s_log_count][MAX_LINE_LEN] = '\0';
-    s_log_count++;
+    while (*p) {
+        size_t rem = strlen(p);
+        if (rem <= MAX_LINE_LEN) {
+            push_log_line_locked(p, rem);
+            break;
+        }
+        size_t split = MAX_LINE_LEN;
+        while (split > 0 && p[split] != ' ') {
+            split--;
+        }
+        if (split == 0) split = MAX_LINE_LEN;
+        push_log_line_locked(p, split);
+        p += split;
+        while (*p == ' ') p++;
+    }
+
     redraw_locked();
     xSemaphoreGive(s_ui_lock);
 }
