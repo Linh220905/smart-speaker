@@ -60,6 +60,8 @@ static void play_sine_note(float freq_hz, int duration_ms, float amp) {
     int total_samples = (AUDIO_SAMPLE_RATE * duration_ms) / 1000;
     int16_t buf[256];
     int attack = AUDIO_SAMPLE_RATE / 120;
+    int release = AUDIO_SAMPLE_RATE / 100;  // 10ms fade-out de khong bi "tach" cuoi not
+    if (release > total_samples / 2) release = total_samples / 2;
     int idx = 0;
 
     while (idx < total_samples) {
@@ -69,6 +71,8 @@ static void play_sine_note(float freq_hz, int duration_ms, float amp) {
             int n = idx + i;
             float t = (float)n / (float)AUDIO_SAMPLE_RATE;
             float env = (n < attack) ? ((float)n / (float)attack) : expf(-5.5f * t);
+            int remain = total_samples - n;
+            if (release > 0 && remain < release) env *= (float)remain / (float)release;
             float val = sinf(2.0f * (float)M_PI * freq_hz * t) * amp * env;
             buf[i] = (int16_t)(val * 32767.0f);
         }
@@ -92,6 +96,8 @@ void audio_player_init(void) {
     i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
     chan_cfg.dma_desc_num = 6;
     chan_cfg.dma_frame_num = 480;
+    // Khi het du lieu, DMA tu phat 0 (im lang) thay vi lap lai buffer cu -> het re sau tieng beep
+    chan_cfg.auto_clear_after_cb = true;
     ESP_ERROR_CHECK(i2s_new_channel(&chan_cfg, &s_tx_chan, NULL));
 
     i2s_std_config_t std_cfg = {

@@ -8,6 +8,9 @@ idf_component_register(
     INCLUDE_DIRS "."
     REQUIRES
         driver
+        esp_driver_i2s
+        esp_driver_gpio
+        esp_driver_spi
         esp_lcd
         esp_wifi
         esp_event
@@ -15,7 +18,7 @@ idf_component_register(
         esp_http_server
         nvs_flash
         esp_timer
-        json
+        cjson
         esp_websocket_client
         esp_audio_codec
         button

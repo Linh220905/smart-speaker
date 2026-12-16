@@ -97,7 +97,6 @@ void app_main(void) {
     init_buttons();
 
     tft_ui_set_status("WiFi: Waiting...", "WS: Offline", audio_player_get_volume(), false);
-    tft_ui_set_qr(TEST_QR_CONTENT);
     tft_ui_log("SmartSpeaker C3 Booting...");
     audio_player_play_tone(TONE_STARTUP);
     audio_player_play_embedded_opus(startup_wait_opus_stream_start, startup_wait_opus_stream_end);

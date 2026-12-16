@@ -290,7 +290,6 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
         tft_ui_set_status(wifi_hdr, "WS: Connecting...", audio_player_get_volume(), audio_player_is_muted());
         tft_ui_log("WiFi OK: %s", s_ssid);
         tft_ui_log("IP: %s", s_ip_str);
-        audio_player_play_tone(TONE_WIFI_CONNECTED);
 
         xEventGroupSetBits(s_wifi_ev, WIFI_CONNECTED_BIT);
     }
